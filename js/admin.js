@@ -1,0 +1,316 @@
+/* لوحة التحكم: موافقة على الطلاب، إصدار الأكواد، الحظر، والحذف.
+   لا يوجد خادم. اللوحة تكتب في GitHub مباشرة بمفتاح صاحب التطبيق:
+     المستودع الخاص  lock/students.json  الأسماء والأكواد
+     المستودع العام   access.json         الهواتف المسموحة فقط، بلا أسماء */
+(() => {
+  const { SITE, vault, icon } = window;
+  const $ = (selector) => document.querySelector(selector);
+  const app = $('#app');
+  const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const TOKEN = 'theorieweg-admin';
+  const NEW_TOKEN_URL =
+    'https://github.com/settings/personal-access-tokens/new?' +
+    new URLSearchParams({
+      name: 'theorieweg-panel',
+      description: 'لوحة التحكم في تطبيق نظري القيادة',
+      target_name: SITE.owner,
+      expires_in: 365,
+      contents: 'write',
+    });
+
+  let token = '';
+  let contentKey; // مفتاح الأسئلة، من المستودع الخاص
+  let students = [];
+  let request = null; // الطلب المفتوح الآن {pub, id, number, name}
+  let message = ''; // آخر رسالة تظهر في أعلى اللوحة
+  let busy = false;
+  let asking = ''; // معرّف الطالب الذي نسأل عن حذفه
+
+  /* ---------- GitHub ---------- */
+  const fail = (text, status) => Object.assign(new Error(text), { status, shown: true });
+  async function github(repo, path, options = {}) {
+    let answer;
+    try {
+      answer = await fetch(`https://api.github.com/repos/${SITE.owner}/${repo}/${path}`, {
+        cache: 'no-store',
+        ...options,
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+      });
+    } catch {
+      throw fail('لا يوجد اتصال بالإنترنت. حاول مرة أخرى.');
+    }
+    if (answer.status === 404) return null;
+    if (answer.status === 401) throw fail('المفتاح غير صحيح أو انتهت مدته. أنشئ مفتاحًا جديدًا.', 401);
+    if (answer.status === 403) throw fail('المفتاح لا يسمح بالحفظ. أنشئ مفتاحًا جديدًا واختر المستودعين.', 403);
+    if (!answer.ok) throw fail(`لم يقبل GitHub الحفظ (${answer.status}). حاول مرة أخرى.`, answer.status);
+    return answer.json();
+  }
+  async function read(repo, path, branch) {
+    const file = await github(repo, `contents/${path}${branch ? `?ref=${branch}` : ''}`);
+    return file && { sha: file.sha, text: new TextDecoder().decode(vault.toBytes(file.content.replace(/\s/g, ''))) };
+  }
+  async function write(repo, path, text, sha, branch) {
+    let binary = '';
+    for (const byte of vault.utf8(text)) binary += String.fromCharCode(byte);
+    const body = JSON.stringify({ message: 'تحديث قائمة الطلاب', content: btoa(binary), sha, branch });
+    if (!(await github(repo, `contents/${path}`, { method: 'PUT', body })))
+      throw fail(`المفتاح لا يصل إلى المستودع ${repo}. أنشئ مفتاحًا جديدًا واختر المستودعين.`, 404);
+  }
+
+  async function loadAll() {
+    const key = await read(SITE.source, 'lock/key.txt');
+    if (!key) throw fail(`المفتاح لا يصل إلى المستودع ${SITE.source}. أنشئ مفتاحًا جديدًا واختر المستودعين.`, 404);
+    contentKey = vault.toBytes(key.text.trim());
+    const list = await read(SITE.source, 'lock/students.json');
+    students = list ? JSON.parse(list.text).students : [];
+  }
+  // كل تغيير يبدأ من آخر نسخة محفوظة، حتى لا يضيع تغيير من هاتف آخر
+  async function change(edit) {
+    for (let left = 2; ; left--) {
+      const file = await read(SITE.source, 'lock/students.json');
+      const next = edit(file ? JSON.parse(file.text).students : []);
+      try {
+        await write(SITE.source, 'lock/students.json', JSON.stringify({ students: next }, null, 1) + '\n', file?.sha);
+        students = next;
+        break;
+      } catch (error) {
+        if (![409, 422].includes(error.status) || !left) throw error; // تغيّر الملف في هذه اللحظة، فنعيد المحاولة
+      }
+    }
+    await publish();
+  }
+  // القائمة العامة تُحسب دائمًا من القائمة الخاصة
+  async function publish() {
+    const phones = Object.fromEntries(students.filter((s) => s.active).map((s) => [s.id, s.sealed]));
+    const text = JSON.stringify({ phones }, null, 1) + '\n';
+    const old = await read(SITE.site, 'access.json', SITE.branch);
+    if (old?.text === text) return;
+    if (!old && !(await github(SITE.site, `git/ref/heads/${SITE.branch}`))) {
+      const main = await github(SITE.site, 'git/ref/heads/main');
+      if (!main) throw fail(`المفتاح لا يصل إلى المستودع ${SITE.site}. أنشئ مفتاحًا جديدًا واختر المستودعين.`, 404);
+      await github(SITE.site, 'git/refs', {
+        method: 'POST',
+        body: JSON.stringify({ ref: `refs/heads/${SITE.branch}`, sha: main.object.sha }),
+      });
+    }
+    await write(SITE.site, 'access.json', text, old?.sha, SITE.branch);
+  }
+
+  /* ---------- الطلبات ---------- */
+  // يقرأ الطلب من رابط واتساب، أو من نص ملصوق فيه الرابط
+  async function readRequest(text) {
+    const found = /#([\w-]{87})\.([\w-]+)/.exec(text);
+    if (!found) return null;
+    try {
+      const name = new TextDecoder().decode(vault.toBytes(found[2])).slice(0, 60);
+      return { pub: found[1], name, ...(await vault.identify(found[1])) };
+    } catch {
+      return null;
+    }
+  }
+  const today = () => {
+    const d = new Date();
+    return [d.getDate(), d.getMonth() + 1, d.getFullYear()].map((n) => String(n).padStart(2, '0')).join('-');
+  };
+  const spaced = (code) => code.replace(/(\d{4})(?=\d)/, '$1 ');
+  const share = (text) => `https://wa.me/?text=${encodeURIComponent(text)}`;
+  const codeText = (s) =>
+    `تمت الموافقة على دخولك يا ${s.name}.\nالكود: ${spaced(s.code)}\n\nافتح التطبيق على الهاتف نفسه، من المكان الذي أرسلت منه الطلب، واكتب الكود:\n${SITE.url}\nيعمل الكود على هاتفك فقط.`;
+  const inviteText = `تطبيق للتدريب على امتحان القيادة النظري في هولندا، بالعربية:\n${SITE.url}\n\nافتح الرابط، اكتب اسمك، ثم أرسل لي الطلب لأرسل لك الكود.`;
+
+  /* ---------- الشاشات ---------- */
+  const note = () => (message ? `<p class="note" role="status">${message}</p>` : '');
+  function drawLogin() {
+    $('#logout').hidden = true;
+    app.innerHTML = `<div class="wrap gate">
+      <h2>فتح لوحة التحكم</h2>
+      ${request ? `<p class="note">وصل طلب من ${esc(request.name)}. افتح اللوحة أولًا لتوافق عليه.</p>` : ''}
+      <p>تحتاج مرة واحدة إلى مفتاح من حسابك في GitHub، حتى تستطيع اللوحة أن تحفظ قائمة الطلاب.</p>
+      <ol>
+        <li>افتح <a href="${NEW_TOKEN_URL}" target="_blank" rel="noopener">صفحة إنشاء المفتاح</a>. أغلب الخيارات مكتوبة فيها.</li>
+        <li>عند <bdi>Repository access</bdi> اختر <bdi>Only select repositories</bdi>، ثم حدّد هذين المستودعين:<br><bdi>${SITE.source}</bdi><br><bdi>${SITE.site}</bdi></li>
+        <li>اضغط <bdi>Generate token</bdi> وانسخ المفتاح.</li>
+        <li>الصق المفتاح هنا.</li>
+      </ol>
+      <label for="token">المفتاح</label>
+      <input id="token" type="password" autocomplete="off" dir="ltr" placeholder="github_pat_…">
+      ${note()}
+      <button class="go wide" data-do="login" ${busy ? 'disabled' : ''}>${icon('key')} ${busy ? 'يجري الفتح…' : 'افتح اللوحة'}</button>
+      <p class="muted">يُحفظ المفتاح على هذا الجهاز فقط. لا ترسله لأحد، ولا تكتبه في أي محادثة.</p>
+    </div>`;
+  }
+
+  function requestCard() {
+    if (!request) return '';
+    const known = students.find((s) => s.id === request.id);
+    if (known)
+      return `<div class="card"><h2>${esc(known.name)}</h2>${known.active ? codeBlock(known) : '<p>هذا الطالب محظور. ارفع الحظر من القائمة إذا أردت.</p>'}<div class="row"><button data-do="closeRequest">تم</button></div></div>`;
+    const others = students
+      .map((s) => `<option value="${s.id}" ${s.name === request.name ? 'selected' : ''}>${esc(s.name)}</option>`)
+      .join('');
+    return `<div class="card"><h2>طلب جديد</h2>
+      <p class="who">${esc(request.name)}<small>رقم الطلب <bdi>${request.number}</bdi></small></p>
+      <div class="row"><button class="go" data-do="approve" ${busy ? 'disabled' : ''}>${icon('ok')} موافقة وإصدار كود</button><button data-do="closeRequest" ${busy ? 'disabled' : ''}>${icon('no')} رفض</button></div>
+      ${
+        others
+          ? `<details><summary>هل هو طالب قديم غيّر هاتفه؟</summary><p>اختر اسمه. يتوقف هاتفه القديم ويصدر كود للهاتف الجديد.</p><select id="old" aria-label="الطالب القديم">${others}</select><button data-do="move" ${busy ? 'disabled' : ''}>${icon('phone')} انقله إلى الهاتف الجديد</button></details>`
+          : ''
+      }</div>`;
+  }
+  const codeBlock = (s) => `<p>كود الدخول:</p><p class="bigCode"><bdi>${spaced(s.code)}</bdi></p>
+    <div class="row"><a class="button go" href="${share(codeText(s))}" target="_blank" rel="noopener">${icon('send')} أرسله عبر واتساب</a><button data-do="copy" data-arg="${s.id}">${icon('copy')} نسخ</button></div>`;
+
+  const fold = (text) => text.toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
+  function studentRows(search) {
+    const s = fold(search);
+    const found = students.filter((x) => fold(`${x.name} ${x.number} ${x.code}`).includes(s));
+    if (!found.length)
+      return `<p>${students.length ? 'لا يوجد طالب بهذا الاسم.' : 'لا يوجد طلاب بعد. أرسل الدعوة، وعندما يصلك طلب في واتساب افتح الرابط الذي فيه.'}</p>`;
+    return found
+      .map((x) => {
+        const off = busy ? 'disabled' : '';
+        const buttons =
+          asking === x.id
+            ? `<b>حذف ${esc(x.name)} نهائيًا؟</b><button class="danger" data-do="remove" data-arg="${x.id}" ${off}>${icon('remove')} نعم، احذف</button><button data-do="keep">لا</button>`
+            : `${x.active ? `<a class="button" href="${share(codeText(x))}" target="_blank" rel="noopener">${icon('send')} أرسل الكود</a><button class="danger" data-do="block" data-arg="${x.id}" ${off}>${icon('block')} حظر</button>` : `<button class="go" data-do="unblock" data-arg="${x.id}" ${off}>${icon('ok')} رفع الحظر</button>`}<button data-do="askRemove" data-arg="${x.id}" ${off} aria-label="حذف ${esc(x.name)}">${icon('remove')}</button>`;
+        return `<div class="student"><p class="who">${esc(x.name)}<small>تاريخ الموافقة <bdi>${x.date}</bdi></small><small>الكود <bdi>${spaced(x.code)}</bdi></small></p><span class="chip ${x.active ? 'ok' : 'no'}">${x.active ? 'يعمل' : 'محظور'}</span><div class="row">${buttons}</div></div>`;
+      })
+      .join('');
+  }
+
+  function draw() {
+    if (!contentKey) return drawLogin();
+    const search = $('#findStudent')?.value || '';
+    $('#logout').hidden = false;
+    const active = students.filter((s) => s.active).length;
+    app.innerHTML = `<div class="wrap gate">
+      ${note()}
+      ${requestCard()}
+      <div class="row top"><h2>الطلاب</h2><span class="muted">يعمل: ${active}، محظور: ${students.length - active}</span></div>
+      <div class="row"><a class="button go" href="${share(inviteText)}" target="_blank" rel="noopener">${icon('send')} أرسل دعوة</a></div>
+      <details><summary>وصلك الطلب كنص؟ الصقه هنا</summary><textarea id="paste" rows="4" aria-label="نص الطلب"></textarea><button data-do="paste">${icon('next')} افتح الطلب</button></details>
+      ${students.length > 5 ? '<input id="findStudent" type="search" placeholder="ابحث بالاسم أو الكود" aria-label="ابحث عن طالب">' : ''}
+      <div id="students">${studentRows(search)}</div>
+    </div>`;
+    if ($('#findStudent')) $('#findStudent').value = search;
+  }
+
+  /* ---------- الأفعال ---------- */
+  // يعطّل الأزرار أثناء الحفظ ويُظهر النتيجة أو الخطأ
+  async function run(work, done) {
+    if (busy) return;
+    busy = true;
+    message = 'يجري الحفظ…';
+    draw();
+    try {
+      await work();
+      message = done;
+    } catch (error) {
+      message = error.shown ? error.message : 'حدث خطأ غير متوقع. حاول مرة أخرى.';
+      if (!error.shown) console.error(error);
+    }
+    busy = false;
+    draw();
+  }
+  const setActive = (id, active) => change((list) => list.map((s) => (s.id === id ? { ...s, active } : s)));
+  async function accept(replaced) {
+    const { pub, id, number, name } = request;
+    const code = vault.newCode();
+    const sealed = await vault.seal(contentKey, pub, code);
+    const student = { name, number, code, active: true, date: today(), id, pub, sealed };
+    await change((list) => [student, ...list.filter((s) => s.id !== id && s.id !== replaced)]);
+  }
+
+  const actions = {
+    async login() {
+      const typed = $('#token').value.trim();
+      if (!/^(github_pat_|ghp_)\w{20,}$/.test(typed)) {
+        message = 'هذا ليس مفتاحًا من GitHub. المفتاح يبدأ بـ github_pat_';
+        return draw();
+      }
+      token = typed;
+      await openPanel();
+      if (contentKey) localStorage.setItem(TOKEN, token);
+    },
+    logout() {
+      localStorage.removeItem(TOKEN);
+      token = message = '';
+      contentKey = undefined;
+      draw();
+    },
+    approve: () => run(() => accept(), 'تمت الموافقة. أرسل الكود الآن.'),
+    move() {
+      const old = $('#old').value;
+      run(() => accept(old), 'انتقل الطالب إلى هاتفه الجديد. أرسل الكود الآن.');
+    },
+    closeRequest() {
+      request = null;
+      history.replaceState(null, '', location.pathname);
+      message = '';
+      draw();
+    },
+    block: (id) => run(() => setActive(id, false), 'تم الحظر. يتوقف التطبيق عنده خلال دقائق.'),
+    unblock: (id) => run(() => setActive(id, true), 'رُفع الحظر. يعمل عنده الكود نفسه.'),
+    askRemove(id) {
+      asking = id;
+      draw();
+    },
+    keep() {
+      asking = '';
+      draw();
+    },
+    remove(id) {
+      asking = '';
+      run(() => change((list) => list.filter((s) => s.id !== id)), 'حُذف الطالب. إذا أراد أن يعود فسيحتاج إلى طلب جديد.');
+    },
+    async copy(id) {
+      try {
+        await navigator.clipboard.writeText(codeText(students.find((s) => s.id === id)));
+        message = 'نُسخت الرسالة مع الكود.';
+      } catch {
+        message = 'لم يعمل النسخ. استعمل زر واتساب.';
+      }
+      draw();
+    },
+    async paste() {
+      request = await readRequest($('#paste').value);
+      message = request ? '' : 'لم أجد طلبًا في هذا النص. الصق الرسالة كاملة مع الرابط.';
+      draw();
+      scrollTo(0, 0);
+    },
+  };
+  document.addEventListener('click', (e) => {
+    const button = e.target.closest('[data-do]');
+    if (button) actions[button.dataset.do](button.dataset.arg);
+  });
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'findStudent') $('#students').innerHTML = studentRows(e.target.value);
+  });
+
+  async function openPanel() {
+    busy = true;
+    message = '';
+    draw();
+    try {
+      await loadAll();
+      await publish(); // يصلح القائمة العامة إذا انقطع حفظ سابق، ويتأكد أن المفتاح يصل إلى المستودعين
+    } catch (error) {
+      message = error.shown ? error.message : 'لم تُفتح القائمة. حاول مرة أخرى.';
+      contentKey = undefined;
+    }
+    busy = false;
+    draw();
+  }
+  async function begin() {
+    request = (await readRequest(location.hash)) || request;
+    $('#logout').innerHTML = `${icon('exit')} خروج`;
+    token = localStorage.getItem(TOKEN) || '';
+    if (token) await openPanel();
+    else draw();
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.id === 'token') actions.login();
+  });
+  addEventListener('hashchange', begin);
+  begin();
+})();
