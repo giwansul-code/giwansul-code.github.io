@@ -34,7 +34,11 @@
       answer = await fetch(`https://api.github.com/repos/${SITE.owner}/${repo}/${path}`, {
         cache: 'no-store',
         ...options,
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          ...(options.body && { 'Content-Type': 'application/json' }),
+        },
       });
     } catch {
       throw fail('لا يوجد اتصال بالإنترنت. حاول مرة أخرى.');
