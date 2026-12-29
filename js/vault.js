@@ -66,7 +66,7 @@ globalThis.vault = (() => {
     return new Uint8Array(await decrypt(await mix(privateKey, pub, code), toBytes(box)));
   }
 
-  /* كود مراجعي متجر Google Play: 24 رقمًا، ويعمل على أي هاتف بلا طلب.
+  /* كود مراجعي متجر Google Play وكود الرابط المباشر: 24 رقمًا، ويعملان على أي هاتف بلا طلب.
      طوله هو ما يحميه، لأن مفتاح الأسئلة الملفوف به موجود في الموقع العام (review.txt) */
   const REVIEW = 24;
   async function reviewKey(code) {
@@ -75,7 +75,11 @@ globalThis.vault = (() => {
     return subtle.deriveKey(how, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
   const sealReview = async (contentKey, code) => toText(await encrypt(await reviewKey(code), contentKey));
-  const unsealReview = async (text, code) => new Uint8Array(await decrypt(await reviewKey(code), toBytes(text)));
+  // في الملف سطر لكل كود. نجرّبها كلها
+  async function unsealReview(text, code) {
+    const key = await reviewKey(code);
+    return new Uint8Array(await Promise.any(text.split(/\s+/).map((line) => decrypt(key, toBytes(line)))));
+  }
 
   const through = (bytes, stream) => new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer();
   const contentKeyOf = (raw) => subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);

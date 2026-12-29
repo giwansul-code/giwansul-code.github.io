@@ -211,7 +211,8 @@
       return `<section class="hero"><div class="wrap">
           ${picture('q24')}
           <div>
-            <h1>نظري القيادة في هولندا</h1>
+            <h1><bdi class="brand">Start<b>&amp;Theorie</b></bdi></h1>
+            <p class="tag">تيوري بالعربي مع مدرسة <bdi>Start&amp;Rijden</bdi></p>
             <p>${questions(QUESTIONS.length)} مع الصور والشرح، و${EXAMS.length} امتحانًا، و${SIGNS.length} لوحة مرور. كلها بالعربية مع ترجمة هولندية وإنكليزية.</p>
             <div class="row"><button class="go" data-do="exams">${icon('exams')} الامتحانات</button><button class="alt" data-do="signs">${icon('signs')} تعلّم اللوحات</button></div>
           </div>

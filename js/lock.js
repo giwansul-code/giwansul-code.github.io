@@ -63,7 +63,7 @@
     }
     return seen;
   }
-  // كود المراجعين: يعمل ما دام الملف review.txt موجودًا في الموقع
+  // كود المراجعين وكود الرابط المباشر: يعملان ما دام سطرهما موجودًا في review.txt
   async function review() {
     try {
       const answer = await fetch('review.txt', { cache: 'no-store' });
@@ -87,9 +87,9 @@
     app.innerHTML = first
       ? `<section class="hero"><div class="wrap">
           <div class="pic"><img src="img/q24.webp" width="960" height="600" alt=""></div>
-          <div><h1>نظري القيادة في هولندا</h1><p>أسئلة بالصور مع التعليل، وامتحانات، ولوحات المرور. بالعربية مع ترجمة هولندية وإنكليزية.</p></div>
+          <div><h1><bdi class="brand">Start<b>&amp;Theorie</b></bdi></h1><p class="tag">تيوري بالعربي مع مدرسة <bdi>Start&amp;Rijden</bdi></p><p>أسئلة بالصور مع التعليل، وامتحانات، ولوحات المرور. بالعربية مع ترجمة هولندية وإنكليزية.</p></div>
         </div></section><div class="wrap gate">${content}</div>`
-      : `<header class="adminBar"><div><b>نظري القيادة في هولندا</b></div></header><div class="wrap gate">${content}</div>`;
+      : `<header class="adminBar"><div><b><bdi class="brand">Start<b>&amp;Theorie</b></bdi></b></div></header><div class="wrap gate">${content}</div>`;
     scrollTo(0, 0);
   };
   const say = (text) => {
@@ -134,7 +134,7 @@
       page(`<h2>انتهت مدة اشتراكك</h2>
         <p>انتهت مدة اشتراكك يا ${esc(me.name)} في <bdi>${period.show(until)}</bdi>. اطلب من صاحب التطبيق أن يمددها، ثم يفتح التطبيق بالكود نفسه، ويبقى تقدمك محفوظًا.</p>
         <div class="row">
-          <a class="button go" href="${share(requestText('طلب تمديد الاشتراك في تطبيق نظري القيادة', 'للتمديد افتح'))}" target="_blank" rel="noopener">${icon('send')} اطلب التمديد عبر واتساب</a>
+          <a class="button go" href="${share(requestText('طلب تمديد الاشتراك في تطبيق Start&Theorie', 'للتمديد افتح'))}" target="_blank" rel="noopener">${icon('send')} اطلب التمديد عبر واتساب</a>
           <button data-gate="again">${icon('mistakes')} حاول مرة أخرى</button>
         </div>`);
     },
@@ -151,7 +151,7 @@
   };
 
   // الطلب الذي يصل إلى صاحب التطبيق. الرابط يفتح لوحة التحكم ومعها الاسم ومفتاح الهاتف العام
-  const requestText = (title = 'طلب دخول إلى تطبيق نظري القيادة', open = 'للموافقة افتح') =>
+  const requestText = (title = 'طلب دخول إلى تطبيق Start&Theorie', open = 'للموافقة افتح') =>
     `${title}\nالاسم: ${me.name}\nرقم الطلب: ${me.number}\n\n${open}:\n${SITE.url}admin.html#${me.pub}.${vault.toText(vault.utf8(me.name))}`;
   const share = (text) => `https://wa.me/?text=${encodeURIComponent(text)}`;
 
@@ -209,6 +209,9 @@
     } catch {
       return screens.failed('افتح الرابط في متصفح عادي، وليس في التصفح الخاص.');
     }
+    // الرابط المباشر: index.html#g ثم 24 رقمًا. يدخل بلا اسم ولا كود، ولا يغيّر كود طالب مسجّل
+    const direct = /^#g(\d{24})$/.exec(location.hash)?.[1];
+    if (direct && !me?.code) me = { ...(me || { ...(await vault.newDevice()), name: 'ضيف' }), code: direct };
     if (!me) return screens.register();
     if (!me.code) return screens.waiting();
     try {

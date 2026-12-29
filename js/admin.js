@@ -12,7 +12,7 @@
     'https://github.com/settings/personal-access-tokens/new?' +
     new URLSearchParams({
       name: 'theorieweg-panel',
-      description: 'لوحة التحكم في تطبيق نظري القيادة',
+      description: 'لوحة التحكم في تطبيق Start&Theorie',
       target_name: SITE.owner,
       expires_in: 365,
       contents: 'write',

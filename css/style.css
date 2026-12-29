@@ -1,12 +1,14 @@
-/* الألوان: أزرق لوحات المرور مع الأبيض. القيمة الأولى للوضع الفاتح والثانية للداكن */
+/* الألوان: كحلي وبرتقالي مدرسة Start&Rijden. القيمة الأولى للوضع الفاتح والثانية للداكن */
 :root {
   color-scheme: light dark;
   --bg: light-dark(#fff, #0d1a2b);
   --ink: light-dark(#10213a, #eef4ff);
   --soft: light-dark(#e8f0fc, #1a2c46);
   --mut: light-dark(#4a5c78, #b0c2de);
-  --blue: #0b57c2;
-  --link: light-dark(#0b57c2, #8dbcff);
+  --blue: light-dark(#0c3a5c, #1b5684);
+  --deep: #082a44;
+  --orange: #f58a14; /* النص فوقه كحلي دائمًا، لأن الأبيض لا يُقرأ عليه */
+  --link: light-dark(#0b5486, #8dc6f2);
   --red: light-dark(#c8161d, #ff8a8a);
   --ok: light-dark(#08703b, #74dba0);
   --okb: light-dark(#dcf5e6, #123b29);
@@ -161,7 +163,7 @@ nav button {
 }
 nav button[aria-current='page'] {
   background: #fff;
-  color: #0b57c2;
+  color: #0c3a5c;
 }
 
 /* شريط الشاشات الداخلية: رجوع على اليمين، والقائمة الرئيسية على اليسار */
@@ -206,6 +208,18 @@ nav button[aria-current='page'] {
 }
 
 /* الصفحة الرئيسية */
+.brand {
+  direction: ltr;
+  white-space: nowrap;
+}
+.brand b {
+  font-weight: inherit;
+  color: var(--orange);
+}
+.hero .tag {
+  margin: 2px 0 0;
+  font-weight: 700;
+}
 .hero {
   background: var(--blue);
   color: #fff;
@@ -219,14 +233,14 @@ nav button[aria-current='page'] {
   margin: 10px 0 18px;
 }
 .hero .go {
-  background: #fff;
-  color: #0b57c2;
+  background: var(--orange);
+  color: var(--deep);
 }
 .hero .icon {
   margin-inline-end: 4px;
 }
 .hero .alt {
-  background: #08408f;
+  background: var(--deep);
   color: #fff;
 }
 @media (min-width: 640px) {
@@ -533,7 +547,7 @@ nav button[aria-current='page'] {
   background: var(--wrong);
 }
 .signOptions .opt.sel {
-  border-color: #0b57c2;
+  border-color: #0c3a5c;
 }
 .signOptions .key {
   background: #fff;
@@ -796,7 +810,7 @@ footer {
   font-size: 20px;
 }
 .adminBar button {
-  background: #08408f;
+  background: var(--deep);
   font-size: 16px;
   padding: 6px 14px;
 }
