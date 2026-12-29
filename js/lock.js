@@ -7,7 +7,9 @@
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const CHECK_EVERY = 5 * 60000; // كل كم نتأكد أن الطالب لم يُحظر ولم تنته مدته
 
-  /* ---------- ما يُحفظ على الهاتف: الاسم والمفتاح والكود ---------- */
+  const OFFLINE_DAYS = 7; // كم يومًا يعمل التطبيق بلا إنترنت بعد آخر تحقق ناجح
+
+  /* ---------- ما يُحفظ على الهاتف: الاسم والمفتاح والكود، وآخر موافقة (pass) ---------- */
   const store = (mode, act) =>
     new Promise((done, fail) => {
       const open = indexedDB.open('theorieweg', 1);
@@ -39,7 +41,8 @@
   /* ---------- قائمة الهواتف المسموحة ----------
      الملف العام السريع قد يتأخر 5 دقائق، فإذا لم يسمح لهذا الهاتف نسأل GitHub مباشرة.
      النتيجة في state:  open مسموح، missing بلا موافقة أو محظور، over انتهت المدة، offline لم نستطع أن نعرف */
-  async function permission() {
+  async function permission(code) {
+    if (code?.length === vault.REVIEW) return review();
     const file = `${SITE.owner}/${SITE.site}`;
     const places = [
       [`https://raw.githubusercontent.com/${file}/${SITE.branch}/access.json`, {}],
@@ -59,6 +62,23 @@
       } catch {}
     }
     return seen;
+  }
+  // كود المراجعين: يعمل ما دام الملف review.txt موجودًا في الموقع
+  async function review() {
+    try {
+      const answer = await fetch('review.txt', { cache: 'no-store' });
+      if (answer.ok) return { state: 'open', line: (await answer.text()).trim() };
+      return { state: answer.status === 404 ? 'missing' : 'offline' };
+    } catch {
+      return { state: 'offline' };
+    }
+  }
+  // بلا إنترنت نعتمد على آخر موافقة، لأيام قليلة، وبشرط ألا تكون ساعة الهاتف قد أُرجعت
+  function lastPass() {
+    const { line, until, at } = me.pass || {};
+    const passed = Date.now() - at;
+    if (!line || !(passed >= 0 && passed <= OFFLINE_DAYS * 86400000)) return { state: 'offline' };
+    return { line, until, state: period.over(until, period.day(Date.now())) ? 'over' : 'open' };
   }
 
   /* ---------- الشاشات ---------- */
@@ -89,7 +109,7 @@
         <input id="name" autocomplete="name" maxlength="60" value="${esc(me?.name || '')}">
         <p id="say" class="say" aria-live="polite"></p>
         <button class="go wide" data-gate="register">متابعة ${icon('next')}</button>
-        <p class="muted">يرى اسمك صاحب التطبيق فقط، ويمكنك أن تطلب منه حذفه.</p>`,
+        <p class="muted">يرى اسمك صاحب التطبيق فقط، ويمكنك أن تطلب منه حذفه. <a href="privacy.html">سياسة الخصوصية</a></p>`,
         'first',
       );
     },
@@ -101,7 +121,7 @@
           <button data-gate="copy">${icon('copy')} نسخ الطلب</button>
         </div>
         <label for="code">الكود الذي وصلك</label>
-        <input id="code" inputmode="numeric" autocomplete="one-time-code" dir="ltr" maxlength="12" placeholder="1234 5678">
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" dir="ltr" maxlength="40" placeholder="1234 5678">
         <p id="say" class="say" aria-live="polite"></p>
         <div class="row"><button class="go" data-gate="enter">${icon('key')} ادخل</button><button data-gate="rename">${icon('user')} تعديل الاسم</button></div>`);
     },
@@ -120,7 +140,7 @@
     },
     offline() {
       page(`<h2>لا يوجد اتصال</h2>
-        <p>يحتاج التطبيق إلى الإنترنت عند فتحه. تأكد من الاتصال ثم حاول مرة أخرى.</p>
+        <p>يعمل التطبيق بلا إنترنت ${OFFLINE_DAYS} أيام بعد آخر اتصال، ثم يحتاج إلى الإنترنت مرة واحدة. تأكد من الاتصال ثم حاول مرة أخرى.</p>
         <div class="row"><button class="go" data-gate="again">${icon('mistakes')} حاول مرة أخرى</button></div>`);
     },
     failed(message) {
@@ -137,24 +157,28 @@
 
   /* ---------- الدخول ---------- */
   async function open(code) {
-    const { state, line, until } = await permission();
+    const asked = await permission(code);
+    const { state, line, until } = asked.state === 'offline' ? lastPass() : asked;
+    // المحظور ومن انتهت مدته لا يبقى له دخول بلا إنترنت
+    if (['missing', 'over'].includes(asked.state) && me.pass) await save((me = { ...me, pass: undefined }));
     if (state === 'over') screens.over(until);
     if (state !== 'open') return state;
     let key;
     try {
-      key = await vault.unseal(line, me.key, code);
+      key = code.length === vault.REVIEW ? await vault.unsealReview(line, code) : await vault.unseal(line, me.key, code);
     } catch {
       return 'wrong';
     }
     const file = await fetch('data.bin');
     if (!file.ok) throw new Error('data');
     Object.assign(window, JSON.parse(await vault.openData(await file.arrayBuffer(), key)));
-    if (me.code !== code) await save((me = { ...me, code }));
+    if (asked.state === 'open') await save((me = { ...me, code, pass: { line, until, at: clock.time } }));
     nav.hidden = false;
     const script = document.createElement('script');
     script.src = 'js/app.js';
     document.body.append(script);
     watch();
+    saveImages();
     return 'open';
   }
   // نتأكد من وقت لآخر أن الطالب لم يُحظر ولم تنته مدته. إعادة التحميل تُظهر شاشة التوقف
@@ -163,10 +187,18 @@
     const check = async () => {
       if (document.hidden || Date.now() - last < CHECK_EVERY) return;
       last = Date.now();
-      if (['missing', 'over'].includes((await permission()).state)) location.reload();
+      if (['missing', 'over'].includes((await permission(me.code)).state)) location.reload();
     };
     setInterval(check, 30000);
     document.addEventListener('visibilitychange', check);
+  }
+
+  /* ---------- العمل بلا إنترنت (site/sw.js) ---------- */
+  navigator.serviceWorker?.register('sw.js').catch(() => {});
+  // بعد الدخول ننزّل كل الصور مرة واحدة، إلا إذا كان توفير البيانات مفعّلًا
+  async function saveImages() {
+    if (navigator.connection?.saveData) return;
+    (await navigator.serviceWorker?.ready)?.active?.postMessage('images');
   }
 
   async function begin() {
@@ -220,7 +252,7 @@
     },
     async enter() {
       const code = vault.cleanCode(document.querySelector('#code').value);
-      if (code.length !== 8) return say('الكود 8 أرقام.');
+      if (code.length !== 8 && code.length !== vault.REVIEW) return say('الكود 8 أرقام.');
       say('يجري التحقق…');
       try {
         const state = await open(code);

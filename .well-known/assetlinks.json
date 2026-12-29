@@ -1,0 +1,14 @@
+[
+ {
+  "relation": [
+   "delegate_permission/common.handle_all_urls"
+  ],
+  "target": {
+   "namespace": "android_app",
+   "package_name": "nl.theorieweg.app",
+   "sha256_cert_fingerprints": [
+    "4F:D1:DB:AA:94:E9:20:67:EC:CE:60:20:B0:04:16:4F:63:46:0A:94:0E:6C:51:91:1D:2D:7B:F0:6B:C4:33:EF"
+   ]
+  }
+ }
+]
