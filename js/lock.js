@@ -1,11 +1,11 @@
 /* صفحة الدخول في موقع GitHub: الطالب يكتب اسمه، يرسل الطلب، ثم يدخل بالكود.
    بعد التحقق نفك تشفير الأسئلة ونشغّل js/app.js. شرح القفل في js/vault.js */
 (() => {
-  const { SITE, vault, icon } = window;
+  const { SITE, vault, icon, period } = window;
   const app = document.querySelector('#app');
   const nav = document.querySelector('nav');
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const CHECK_EVERY = 5 * 60000; // كل كم نتأكد أن الطالب لم يُحظر
+  const CHECK_EVERY = 5 * 60000; // كل كم نتأكد أن الطالب لم يُحظر ولم تنته مدته
 
   /* ---------- ما يُحفظ على الهاتف: الاسم والمفتاح والكود ---------- */
   const store = (mode, act) =>
@@ -24,27 +24,41 @@
   const save = (me) => store('readwrite', (s) => s.put(me, 'me'));
   let me;
 
-  /* ---------- قائمة الهواتف المسموحة ----------
-     الملف العام السريع قد يتأخر 5 دقائق، فإذا لم نجد الهاتف فيه نسأل GitHub مباشرة.
-     يعيد السطر، أو null إذا لم تكن هناك موافقة، أو undefined إذا لم نستطع أن نعرف */
-  async function permission() {
-    const read = async (url, accept) => {
-      const answer = await fetch(url, { cache: 'no-store', headers: accept ? { Accept: accept } : {} });
-      if (answer.status === 404) return {};
-      if (!answer.ok) throw new Error(answer.status);
-      return (await answer.json()).phones || {};
-    };
-    let seen;
+  /* ---------- ساعة الموقع ----------
+     مدة الاشتراك تُحسب بساعة الموقع، فلا يفيد تغيير تاريخ الهاتف */
+  let clock = { time: Date.now(), since: performance.now() };
+  const today = () => period.day(clock.time + performance.now() - clock.since);
+  async function setClock() {
     try {
-      seen = (await read(`https://raw.githubusercontent.com/${SITE.owner}/${SITE.site}/${SITE.branch}/access.json`))[me.id] || null;
+      const answer = await fetch('js/config.js', { method: 'HEAD', cache: 'no-store' });
+      const time = Date.parse(answer.headers.get('date'));
+      if (time) clock = { time, since: performance.now() };
     } catch {}
-    if (seen) return seen;
-    try {
-      const url = `https://api.github.com/repos/${SITE.owner}/${SITE.site}/contents/access.json?ref=${SITE.branch}`;
-      return (await read(url, 'application/vnd.github.raw+json'))[me.id] || null;
-    } catch {
-      return seen;
+  }
+
+  /* ---------- قائمة الهواتف المسموحة ----------
+     الملف العام السريع قد يتأخر 5 دقائق، فإذا لم يسمح لهذا الهاتف نسأل GitHub مباشرة.
+     النتيجة في state:  open مسموح، missing بلا موافقة أو محظور، over انتهت المدة، offline لم نستطع أن نعرف */
+  async function permission() {
+    const file = `${SITE.owner}/${SITE.site}`;
+    const places = [
+      [`https://raw.githubusercontent.com/${file}/${SITE.branch}/access.json`, {}],
+      [`https://api.github.com/repos/${file}/contents/access.json?ref=${SITE.branch}`, { Accept: 'application/vnd.github.raw+json' }],
+    ];
+    await setClock();
+    let seen = { state: 'offline' };
+    for (const [url, headers] of places) {
+      try {
+        const answer = await fetch(url, { cache: 'no-store', headers });
+        if (!answer.ok && answer.status !== 404) continue;
+        const list = answer.ok ? await answer.json() : {};
+        const line = list.phones?.[me.id];
+        const until = list.until?.[me.id];
+        seen = { line, until, state: period.over(until, today()) ? 'over' : line ? 'open' : 'missing' };
+        if (seen.state === 'open') break;
+      } catch {}
     }
+    return seen;
   }
 
   /* ---------- الشاشات ---------- */
@@ -83,7 +97,7 @@
       page(`<h2>بانتظار الموافقة</h2>
         <p>مرحبًا ${esc(me.name)}. أرسل طلبك إلى صاحب التطبيق، وعندما يوافق يرسل لك الكود. رقم طلبك <b><bdi>${me.number}</bdi></b>.</p>
         <div class="row">
-          <a class="button go" href="https://wa.me/?text=${encodeURIComponent(requestText())}" target="_blank" rel="noopener">${icon('send')} أرسل الطلب عبر واتساب</a>
+          <a class="button go" href="${share(requestText())}" target="_blank" rel="noopener">${icon('send')} أرسل الطلب عبر واتساب</a>
           <button data-gate="copy">${icon('copy')} نسخ الطلب</button>
         </div>
         <label for="code">الكود الذي وصلك</label>
@@ -95,6 +109,14 @@
       page(`<h2>توقف حسابك</h2>
         <p>أوقف صاحب التطبيق استعمالك له يا ${esc(me.name)}. تواصل معه إذا كان ذلك خطأ. رقم طلبك <b><bdi>${me.number}</bdi></b>.</p>
         <div class="row"><button class="go" data-gate="again">${icon('mistakes')} حاول مرة أخرى</button></div>`);
+    },
+    over(until) {
+      page(`<h2>انتهت مدة اشتراكك</h2>
+        <p>انتهت مدة اشتراكك يا ${esc(me.name)} في <bdi>${period.show(until)}</bdi>. اطلب من صاحب التطبيق أن يمددها، ثم يفتح التطبيق بالكود نفسه، ويبقى تقدمك محفوظًا.</p>
+        <div class="row">
+          <a class="button go" href="${share(requestText('طلب تمديد الاشتراك في تطبيق نظري القيادة', 'للتمديد افتح'))}" target="_blank" rel="noopener">${icon('send')} اطلب التمديد عبر واتساب</a>
+          <button data-gate="again">${icon('mistakes')} حاول مرة أخرى</button>
+        </div>`);
     },
     offline() {
       page(`<h2>لا يوجد اتصال</h2>
@@ -109,14 +131,15 @@
   };
 
   // الطلب الذي يصل إلى صاحب التطبيق. الرابط يفتح لوحة التحكم ومعها الاسم ومفتاح الهاتف العام
-  const requestText = () =>
-    `طلب دخول إلى تطبيق نظري القيادة\nالاسم: ${me.name}\nرقم الطلب: ${me.number}\n\nللموافقة افتح:\n${SITE.url}admin.html#${me.pub}.${vault.toText(vault.utf8(me.name))}`;
+  const requestText = (title = 'طلب دخول إلى تطبيق نظري القيادة', open = 'للموافقة افتح') =>
+    `${title}\nالاسم: ${me.name}\nرقم الطلب: ${me.number}\n\n${open}:\n${SITE.url}admin.html#${me.pub}.${vault.toText(vault.utf8(me.name))}`;
+  const share = (text) => `https://wa.me/?text=${encodeURIComponent(text)}`;
 
   /* ---------- الدخول ---------- */
   async function open(code) {
-    const line = await permission();
-    if (line === undefined) return 'offline';
-    if (line === null) return 'missing';
+    const { state, line, until } = await permission();
+    if (state === 'over') screens.over(until);
+    if (state !== 'open') return state;
     let key;
     try {
       key = await vault.unseal(line, me.key, code);
@@ -134,13 +157,13 @@
     watch();
     return 'open';
   }
-  // نتأكد من وقت لآخر أن الطالب لم يُحظر. إعادة التحميل تُظهر شاشة التوقف
+  // نتأكد من وقت لآخر أن الطالب لم يُحظر ولم تنته مدته. إعادة التحميل تُظهر شاشة التوقف
   function watch() {
     let last = Date.now();
     const check = async () => {
       if (document.hidden || Date.now() - last < CHECK_EVERY) return;
       last = Date.now();
-      if ((await permission()) === null) location.reload();
+      if (['missing', 'over'].includes((await permission()).state)) location.reload();
     };
     setInterval(check, 30000);
     document.addEventListener('visibilitychange', check);

@@ -849,6 +849,55 @@ footer {
 .chip.no {
   background: var(--wrong);
 }
+.chip.over {
+  background: #8a5200;
+}
+/* اختيار مدة الاشتراك */
+.period {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.units button {
+  flex: 1 1 78px;
+  padding: 6px 8px;
+  border: 2px solid var(--line);
+  background: var(--bg);
+}
+.units button[aria-pressed='true'] {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: #fff;
+}
+.count {
+  display: grid;
+  grid-template-columns: 64px 1fr 64px;
+  gap: 8px;
+}
+.count button {
+  padding: 0;
+  font-size: 26px;
+  line-height: 1;
+  border: 2px solid var(--line);
+  background: var(--bg);
+}
+.result button:not(.go) {
+  border: 2px solid var(--line);
+  background: var(--bg);
+}
+.count input {
+  text-align: center;
+  font-size: 22px;
+  font-weight: 700;
+}
 .danger {
   background: var(--nob);
   color: var(--red);
