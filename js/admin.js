@@ -1,4 +1,5 @@
-/* لوحة التحكم: موافقة على الطلاب، إصدار الأكواد، مدة الاشتراك وتمديدها، الحظر، والحذف.
+/* لوحة التحكم: موافقة على الطلاب، إصدار الأكواد، مدة الاشتراك وتمديدها، الحظر، والحذف، والإعادة.
+   المحذوف يبقى في القائمة الخاصة ومعه removed (تاريخ الحذف)، حتى يمكن أن يعود بالكود نفسه. «حذف نهائي» يمحوه.
    لا يوجد خادم. اللوحة تكتب في GitHub مباشرة بمفتاح صاحب التطبيق:
      المستودع الخاص  lock/students.json  الأسماء والأكواد والمدد
      المستودع العام   access.json         الهواتف المسموحة وآخر يوم لكل هاتف، بلا أسماء */
@@ -25,6 +26,7 @@
   let message = ''; // آخر رسالة تظهر في أعلى اللوحة
   let busy = false;
   let asking = ''; // معرّف الطالب الذي نسأل عن حذفه
+  let removedOpen = false; // هل قائمة المحذوفين مفتوحة
   let editing = ''; // معرّف الطالب الذي نغيّر مدته
 
   /* ---------- GitHub ---------- */
@@ -216,12 +218,13 @@
     const known = students.find((s) => s.id === request.id);
     if (known) {
       let content = `<p>${lasts(known)}</p>`;
-      if (!known.active) content = '<p>هذا الطالب محظور. ارفع الحظر من القائمة إذا أردت.</p>';
+      if (!known.active) content = `<p>هذا الطالب ${known.removed ? 'محذوف' : 'محظور'}. إذا أعدته يعمل عنده الكود القديم نفسه.</p><div class="row">${restoreButton(known)}</div>`;
       else if (!isOver(known)) content += codeBlock(known);
       else content += editing === known.id ? picker('old') : `<div class="row">${periodButton(known)}</div>`;
       return `<div class="card"><h2>${esc(known.name)}</h2>${content}<div class="row"><button data-do="closeRequest">تم</button></div></div>`;
     }
     const others = students
+      .filter((s) => !s.removed)
       .map((s) => `<option value="${s.id}" ${s.name === request.name ? 'selected' : ''}>${esc(s.name)}</option>`)
       .join('');
     return `<div class="card"><h2>طلب جديد</h2>
@@ -240,19 +243,39 @@
   const periodButton = (s) =>
     `<button class="${s.active && isOver(s) ? 'go' : ''}" data-do="period" data-arg="${s.id}" ${busy ? 'disabled' : ''}>${icon('clock')} ${s.until ? 'تمديد' : 'تحديد المدة'}</button>`;
 
+  const restoreButton = (s) =>
+    `<button class="go" data-do="restore" data-arg="${s.id}" ${busy ? 'disabled' : ''}>${icon('mistakes')} ${s.removed ? 'إعادة' : 'رفع الحظر'}</button>`;
+  const trash = (s) => `<button data-do="askRemove" data-arg="${s.id}" ${busy ? 'disabled' : ''} aria-label="حذف ${esc(s.name)}">${icon('remove')}</button>`;
+  // سؤال التأكيد قبل الحذف
+  const sure = (s, question, act, yes) =>
+    `<b>${question}</b><button class="danger" data-do="${act}" data-arg="${s.id}" ${busy ? 'disabled' : ''}>${icon('remove')} ${yes}</button><button data-do="keep">لا</button>`;
+
+  // المحذوفون: يمكن إعادة كل واحد بضغطة
+  function removedList() {
+    const list = students.filter((s) => s.removed);
+    if (!list.length) return '';
+    const rows = list
+      .map((s) => {
+        const buttons = asking === s.id ? sure(s, `حذف ${esc(s.name)} نهائيًا؟ لا يمكن إعادته بعدها.`, 'erase', 'نعم، نهائيًا') : restoreButton(s) + trash(s);
+        return `<div class="student"><p class="who">${esc(s.name)}<small>${lasts(s)}</small><small>حُذف في <bdi>${s.removed}</bdi></small></p><span class="chip no">محذوف</span><div class="row">${buttons}</div></div>`;
+      })
+      .join('');
+    return `<details id="removed" ${removedOpen ? 'open' : ''}><summary>المحذوفون (${list.length})</summary>${rows}</details>`;
+  }
+
   const fold = (text) => text.toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
   function studentRows(search) {
     const s = fold(search);
-    const found = students.filter((x) => fold(`${x.name} ${x.number} ${x.code}`).includes(s));
+    const found = students.filter((x) => !x.removed && fold(`${x.name} ${x.number} ${x.code}`).includes(s));
     if (!found.length)
-      return `<p>${students.length ? 'لا يوجد طالب بهذا الاسم.' : 'لا يوجد طلاب بعد. أرسل الدعوة، وعندما يصلك طلب في واتساب افتح الرابط الذي فيه.'}</p>`;
+      return `<p>${students.some((x) => !x.removed) ? 'لا يوجد طالب بهذا الاسم.' : 'لا يوجد طلاب بعد. أرسل الدعوة، وعندما يصلك طلب في واتساب افتح الرابط الذي فيه.'}</p>`;
     return found
       .map((x) => {
         const off = busy ? 'disabled' : '';
         const buttons =
           asking === x.id
-            ? `<b>حذف ${esc(x.name)} نهائيًا؟</b><button class="danger" data-do="remove" data-arg="${x.id}" ${off}>${icon('remove')} نعم، احذف</button><button data-do="keep">لا</button>`
-            : `${x.active ? `<a class="button" href="${share(codeText(x))}" target="_blank" rel="noopener">${icon('send')} أرسل الكود</a><button class="danger" data-do="block" data-arg="${x.id}" ${off}>${icon('block')} حظر</button>` : `<button class="go" data-do="unblock" data-arg="${x.id}" ${off}>${icon('ok')} رفع الحظر</button>`}${periodButton(x)}<button data-do="askRemove" data-arg="${x.id}" ${off} aria-label="حذف ${esc(x.name)}">${icon('remove')}</button>`;
+            ? sure(x, `حذف ${esc(x.name)}؟`, 'remove', 'نعم، احذف')
+            : `${x.active ? `<a class="button" href="${share(codeText(x))}" target="_blank" rel="noopener">${icon('send')} أرسل الكود</a><button class="danger" data-do="block" data-arg="${x.id}" ${off}>${icon('block')} حظر</button>` : restoreButton(x)}${periodButton(x)}${trash(x)}`;
         const [look, state] = !x.active ? ['no', 'محظور'] : isOver(x) ? ['over', 'انتهت المدة'] : ['ok', 'يعمل'];
         // إذا كان طلب هذا الطالب مفتوحًا في الأعلى فاختيار المدة يظهر هناك
         const edit = editing === x.id && request?.id !== x.id ? picker('old') : '';
@@ -265,16 +288,18 @@
     if (!contentKey) return drawLogin();
     const search = $('#findStudent')?.value || '';
     $('#logout').hidden = false;
+    removedOpen = $('#removed') ? $('#removed').open : removedOpen;
     const active = students.filter((s) => s.active);
     const over = active.filter(isOver).length;
     app.innerHTML = `<div class="wrap gate">
       ${note()}
       ${requestCard()}
-      <div class="row top"><h2>الطلاب</h2><span class="muted">يعمل: ${active.length - over}${over ? `، انتهت مدتهم: ${over}` : ''}، محظور: ${students.length - active.length}</span></div>
+      <div class="row top"><h2>الطلاب</h2><span class="muted">يعمل: ${active.length - over}${over ? `، انتهت مدتهم: ${over}` : ''}، محظور: ${students.filter((s) => !s.active && !s.removed).length}</span></div>
       <div class="row"><a class="button go" href="${share(inviteText)}" target="_blank" rel="noopener">${icon('send')} أرسل دعوة</a></div>
       <details><summary>وصلك الطلب كنص؟ الصقه هنا</summary><textarea id="paste" rows="4" aria-label="نص الطلب"></textarea><button data-do="paste">${icon('next')} افتح الطلب</button></details>
       ${students.length > 5 ? '<input id="findStudent" type="search" placeholder="ابحث بالاسم أو الكود" aria-label="ابحث عن طالب">' : ''}
       <div id="students">${studentRows(search)}</div>
+      ${removedList()}
     </div>`;
     if ($('#findStudent')) $('#findStudent').value = search;
   }
@@ -296,7 +321,8 @@
     busy = false;
     draw();
   }
-  const setActive = (id, active) => change((list) => list.map((s) => (s.id === id ? { ...s, active } : s)));
+  // removed الفارغ لا يُكتب في الملف
+  const mark = (id, active, removed) => change((list) => list.map((s) => (s.id === id ? { ...s, active, removed } : s)));
   async function accept(replaced) {
     const { pub, id, number, name } = request;
     const code = vault.newCode();
@@ -359,8 +385,12 @@
     },
     extend: (id) => setUntil(id, (s) => endFrom('old', startOf(s))),
     restart: (id) => setUntil(id, () => endFrom('old', today())),
-    block: (id) => run(() => setActive(id, false), 'تم الحظر. يتوقف التطبيق عنده خلال دقائق.'),
-    unblock: (id) => run(() => setActive(id, true), 'رُفع الحظر. يعمل عنده الكود نفسه.'),
+    block: (id) => run(() => mark(id, false), 'تم الحظر. يتوقف التطبيق عنده خلال دقائق.'),
+    restore(id) {
+      const s = students.find((x) => x.id === id);
+      const next = isOver(s) ? 'لكن مدته انتهت، فاضغط «تمديد» حتى يعمل عنده.' : 'يعمل عنده الكود نفسه على هاتفه نفسه.';
+      run(() => mark(id, true), `${s.removed ? `عاد ${esc(s.name)} إلى القائمة` : 'رُفع الحظر'}. ${next}`);
+    },
     askRemove(id) {
       asking = id;
       draw();
@@ -371,7 +401,11 @@
     },
     remove(id) {
       asking = '';
-      run(() => change((list) => list.filter((s) => s.id !== id)), 'حُذف الطالب. إذا أراد أن يعود فسيحتاج إلى طلب جديد.');
+      run(() => mark(id, false, period.show(today())), 'حُذف الطالب وتوقف التطبيق عنده. تجده في «المحذوفون» إذا أردت إعادته.');
+    },
+    erase(id) {
+      asking = '';
+      run(() => change((list) => list.filter((s) => s.id !== id)), 'حُذف نهائيًا. إذا أراد أن يعود فسيحتاج إلى طلب جديد.');
     },
     async copy(id) {
       try {
